@@ -2563,13 +2563,13 @@ GUIDES = (
         [
             "من قسم «الشغل» افتح «شيتات CRM» واضغط «شيت جديد».",
             "اكتب اسم الشيت واختار مين من الفريق هياخده (ممكن نفسك) واضغط «اعمل الشيت».",
-            "افتح الشيت واضغط «ضيف صفوف»: اكتب أو الصق كل واحد في سطر، الاسم وبعده الرقم.",
+            "افتح الشيت واضغط «ضيف صفوف»: اكتب أو الصق كل واحد في سطر، الاسم والرقم، وتقدر تزود تجاري أو سكني واسم المشروع والملاحظات.",
             "تقدر تصحح الاسم والرقم من الخانة نفسها، وتحوّل الشيت لحد تاني من «صاحب الشيت».",
         ],
         [
             "In the «Work» section open «CRM sheets» and press «New sheet».",
             "Write the sheet's name, pick who on the team gets it (you may pick yourself) and press «Make the sheet».",
-            "Open the sheet and press «Add rows»: type or paste one person per line, the name then the number.",
+            "Open the sheet and press «Add rows»: type or paste one person per line, the name and the number, and you may add commercial or residential, the project and the feedback.",
             "You can correct a name or a number in its cell, and hand the sheet to someone else from «Sheet holder».",
         ],
         cap="runs_crm",
@@ -2577,18 +2577,26 @@ GUIDES = (
     ),
     _guide(
         "crm-status", (Role.CRM, Role.ADMIN), "/crm",
-        ("إزاي أغيّر حالة حد في شيت CRM", "How do I set where someone stands on a CRM sheet"),
+        ("إزاي أغيّر حالة حد في شيت CRM وأكتب ملاحظاته", "How do I set where someone stands on a CRM sheet and write their feedback"),
         (
-            "الحالة، مهتم، غير مهتم، طلب عرض سعر، تم التواصل، مردش، غير الحالة، شيتي",
-            "status, interested, not interested, asked for a price, contacted, no answer, change the status, my sheet",
+            "الحالة، المرحلة، عميل جديد، مردش، متابعة، ميتنج، متابعة بعد الميتنج، الغاء، مبقاش مهتم، متابعة بعد 10 ايام، "
+            "تجاري، سكني، اسم المشروع، ملاحظات العميل، فيدباك، غير الحالة، شيتي، مين اكلمه النهارده",
+            "status, stage, fresh lead, no answer, follow up, meeting, follow up after meeting, cancellation, not interested, "
+            "after 10 days, commercial, residential, project, feedback, change the status, my sheet, who to call today",
         ),
         [
             "من قسم «الشغل» افتح «شيتات CRM» واضغط «افتح» على الشيت بتاعك.",
-            "في عمود «الحالة» اختار: «مهتم» أو «غير مهتم» أو «طلب عرض سعر» أو «تم التواصل» أو «مردش». بتتحفظ أول ما تختار.",
+            "في عمود «الحالة» اختار المرحلة: «عميل جديد» أو «عميل جديد مردّش» أو «متابعة» أو «ميتنج» أو «متابعة بعد الميتنج» أو "
+            "«إلغاء (مبقاش مهتم)» أو «متابعة ومردّش» أو «متابعة بعد 10 أيام». بتتحفظ أول ما تختار.",
+            "بعد المكالمة اختار «تجاري / سكني» واكتب «اسم المشروع» و«ملاحظات العميل»؛ بيتحفظوا أول ما تسيب الخانة.",
+            "اللي اخترتله «متابعة بعد 10 أيام» بيظهر تحت حالته يوم مكالمته، ومن «اعرض» اختار «جه ميعاد مكالمتهم» تشوف اللي لازم تكلمهم.",
         ],
         [
             "In the «Work» section open «CRM sheets» and press «Open» on your sheet.",
-            "In the «Status» column pick: Interested, Not interested, Asked for a price, Contacted or No answer. It saves as soon as you pick.",
+            "In the «Status» column pick the stage: Fresh lead, No answer - fresh lead, Follow up, Meeting, Follow up after meeting, "
+            "Cancellation, Follow up - no answer or Follow up after 10 days. It saves as soon as you pick.",
+            "After the call pick «Commercial / Residential» and write the «Project name» and the «Feedback»; they save when you leave the box.",
+            "A lead set to Follow up after 10 days shows their call day under the stage, and «Show» > «Due for a call» lists who to call now.",
         ],
         starter=(Role.CRM,),
     ),

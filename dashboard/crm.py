@@ -5,9 +5,11 @@ sales team is its own role (``Role.CRM``), not a Sales track: nobody on it sees 
 commission, and nobody on the translation side sees a CRM sheet (the owner sees everything).
 
 The CRM manager (a CRM person the owner marked, ``User.crm_manager``) makes a sheet, gives it to one CRM person (themself
-included) and reads every sheet. A sheet is four columns and nothing more, as the owner asked: the name, the phone, where the
-person stands (``CrmStatus``) and the contact buttons. The person who holds the sheet sets the status; the manager and the
-owner also write the rows (add, correct, delete) and hand the sheet on.
+included) and reads every sheet. A sheet is the owner's leads sheet (02/12/2026, it replaced the first four columns): the
+name, the phone, commercial or residential, the project, the lead's feedback, the stage they are at (``CrmStatus``, a new row is
+a fresh lead) and the contact buttons. The person who holds the sheet writes what they learn on the call (the stage, the kind,
+the project, the feedback); the manager and the owner also write the rows (add, correct the name and the phone, delete) and
+hand the sheet on. A lead who asked to be called again after 10 days is due ten days after that stage was set (``due_on``).
 
 Contacting is the row's buttons: a call (the phone's own dialler) and WhatsApp from the number the owner gave this CRM person
 on their file (``User.wa_phone_number_id``). A conversation on that number is theirs and the owner's, like a Sales person's
@@ -16,14 +18,23 @@ branch has none yet: until it does, the button opens the chat of a person who al
 anybody else, writing nothing.
 """
 
-from django.db import transaction
+from datetime import timedelta
 
-from .models import Client, CrmContact, CrmSheet, CrmStatus, Role, User
+from django.db import transaction
+from django.utils import timezone
+
+from .models import Client, CrmContact, CrmSheet, CrmStatus, CrmUnitKind, Role, User
 
 #: The longest title, name and phone.
 MAX_TITLE = 160
 MAX_NAME = 160
 MAX_PHONE = 40
+MAX_PROJECT = 160
+MAX_FEEDBACK = 2000
+#: A lead who asked to be called again is called this many days after the stage was set.
+CALL_AGAIN_DAYS = 10
+#: What the holder writes on a row; the name and the phone are the manager's.
+HOLDER_FIELDS = ("status", "unit_kind", "project", "feedback")
 #: The most rows one paste adds.
 MAX_PASTE_ROWS = 1000
 
@@ -58,7 +69,8 @@ def may_read(user, sheet):
 
 
 def may_set_status(user, sheet):
-    """The status is the holder's to set, and the manager's and the owner's."""
+    """What the call taught (the stage, commercial or residential, the project, the feedback) is the holder's to write, and the
+    manager's and the owner's."""
     return may_read(user, sheet)
 
 
@@ -103,10 +115,39 @@ def _phone(value):
 
 
 def _status(value):
-    status = str(value or "").strip()
-    if status not in ("", *CrmStatus.values):
+    """Nothing picked is a fresh lead."""
+    status = str(value or "").strip() or CrmStatus.FRESH
+    if status not in CrmStatus.values:
         raise Refused("bad_status", "الحالة دي مش من الاختيارات.", "That status is not one of the choices.")
     return status
+
+
+def _unit_kind(value):
+    kind = str(value or "").strip()
+    if kind not in ("", *CrmUnitKind.values):
+        raise Refused("bad_kind", "اختار تجاري أو سكني.", "Pick commercial or residential.")
+    return kind
+
+
+def _project(value):
+    project = " ".join(str(value or "").split())
+    if len(project) > MAX_PROJECT:
+        raise Refused("long_project", "اسم المشروع طويل أوي.", "The project's name is too long.")
+    return project
+
+
+def _feedback(value):
+    feedback = str(value or "").strip()
+    if len(feedback) > MAX_FEEDBACK:
+        raise Refused("long_feedback", f"الملاحظات أطول من {MAX_FEEDBACK} حرف.", f"The feedback is longer than {MAX_FEEDBACK} characters.")
+    return feedback
+
+
+def due_on(row):
+    """The day a lead who asked to be called again after 10 days is due, or ``None`` for any other stage."""
+    if row.status != CrmStatus.FOLLOW_UP_10_DAYS or row.status_at is None:
+        return None
+    return timezone.localtime(row.status_at).date() + timedelta(days=CALL_AGAIN_DAYS)
 
 
 def _manager(user):
@@ -149,30 +190,49 @@ def delete_sheet(user, sheet):
 
 
 def add_rows(user, sheet, rows):
-    """``rows``: a list of ``{"name", "phone", "status"}``. Rows with neither a name nor a phone are skipped."""
+    """``rows``: a list of ``{"name", "phone", "unit_kind"?, "project"?, "feedback"?, "status"?}``. Rows with neither a name
+    nor a phone are skipped; a row with no stage is a fresh lead."""
     _manager(user)
     if not isinstance(rows, list) or len(rows) > MAX_PASTE_ROWS:
         raise Refused("too_many", f"أقصى حاجة {MAX_PASTE_ROWS} صف في المرة.", f"At most {MAX_PASTE_ROWS} rows at a time.")
     made = []
+    now = timezone.now()
     for row in rows:
         if not isinstance(row, dict):
             raise Refused("bad_row", "صف مش مفهوم.", "A row could not be read.")
-        name, phone, status = _name(row.get("name")), _phone(row.get("phone")), _status(row.get("status"))
+        name, phone = _name(row.get("name")), _phone(row.get("phone"))
         if name or phone:
-            made.append(CrmContact(sheet=sheet, name=name, phone=phone, status=status))
+            made.append(CrmContact(
+                sheet=sheet, name=name, phone=phone, unit_kind=_unit_kind(row.get("unit_kind")),
+                project=_project(row.get("project")), feedback=_feedback(row.get("feedback")),
+                status=_status(row.get("status")), status_at=now,
+            ))
     with transaction.atomic():
         return CrmContact.objects.bulk_create(made)
 
 
 def update_row(user, row, values):
-    """``values`` may carry ``status`` (the holder, the manager, the owner) and ``name`` / ``phone`` (the manager and the owner)."""
+    """``values`` may carry ``status`` / ``unit_kind`` / ``project`` / ``feedback`` (the holder, the manager, the owner) and
+    ``name`` / ``phone`` (the manager and the owner)."""
     sheet = row.sheet
     fields = []
+    if any(key in values for key in HOLDER_FIELDS) and not may_set_status(user, sheet):
+        raise Refused("not_yours", "الشيت ده مش بتاعك.", "This sheet is not yours.")
     if "status" in values:
-        if not may_set_status(user, sheet):
-            raise Refused("not_yours", "الشيت ده مش بتاعك.", "This sheet is not yours.")
-        row.status = _status(values["status"])
-        fields.append("status")
+        status = _status(values["status"])
+        if status != row.status:
+            # The day the stage was set: a call-again-after-10-days counts from it.
+            row.status, row.status_at = status, timezone.now()
+            fields += ["status", "status_at"]
+    if "unit_kind" in values:
+        row.unit_kind = _unit_kind(values["unit_kind"])
+        fields.append("unit_kind")
+    if "project" in values:
+        row.project = _project(values["project"])
+        fields.append("project")
+    if "feedback" in values:
+        row.feedback = _feedback(values["feedback"])
+        fields.append("feedback")
     if "name" in values or "phone" in values:
         _manager(user)
         if "name" in values:
@@ -248,7 +308,7 @@ def counts(sheet_ids):
     for line in CrmContact.objects.filter(sheet_id__in=sheet_ids).values("sheet_id", "status").annotate(n=Count("id")):
         bucket = out[line["sheet_id"]]
         bucket["rows"] += line["n"]
-        if line["status"]:
-            bucket[line["status"]] = line["n"]
+        if line["status"] in bucket:
+            bucket[line["status"]] += line["n"]
     return out
 

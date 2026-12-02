@@ -5884,13 +5884,25 @@ class FieldVisit(models.Model):
 
 
 class CrmStatus(models.TextChoices):
-    """Where a lead stands on a CRM sheet: the owner's five words (09/11/2026). Blank = nothing yet."""
+    """Where a lead stands on a CRM sheet: the eight stages of the owner's leads sheet (02/12/2026). A new row is a fresh lead.
 
-    INTERESTED = "interested", "Interested"
-    NOT_INTERESTED = "not_interested", "Not interested"
-    QUOTE_REQUESTED = "quote_requested", "Asked for a price"
-    CONTACTED = "contacted", "Contacted"
-    NO_ANSWER = "no_answer", "No answer"
+    The first five words (09/11/2026) were mapped onto these by migration 0101."""
+
+    FRESH = "fresh", "Fresh lead"
+    NO_ANSWER_FRESH = "no_answer_fresh", "No answer - fresh lead"
+    FOLLOW_UP = "follow_up", "Follow up"
+    MEETING = "meeting", "Meeting"
+    FOLLOW_UP_MEETING = "follow_up_meeting", "Follow up after meeting"
+    CANCELLED = "cancelled", "Cancellation"
+    FOLLOW_UP_NO_ANSWER = "follow_up_no_answer", "Follow up - no answer"
+    FOLLOW_UP_10_DAYS = "follow_up_10_days", "Follow up request after 10 days"
+
+
+class CrmUnitKind(models.TextChoices):
+    """What the lead is looking for: a commercial unit (a shop, a clinic, a pharmacy, an office) or a home."""
+
+    COMMERCIAL = "commercial", "Commercial"
+    RESIDENTIAL = "residential", "Residential"
 
 
 class CrmSheet(models.Model):
@@ -5910,12 +5922,19 @@ class CrmSheet(models.Model):
 
 
 class CrmContact(models.Model):
-    """One person on a CRM sheet: a name, a phone and where they stand. Contacting them is the row's buttons."""
+    """One person on a CRM sheet: a name, a phone, commercial or residential, the project, their feedback and where they stand.
+    Contacting them is the row's buttons."""
 
     sheet = models.ForeignKey(CrmSheet, on_delete=models.CASCADE, related_name="contacts")
     name = models.CharField(max_length=160, blank=True)
     phone = models.CharField(max_length=40, blank=True)
-    status = models.CharField(max_length=16, choices=CrmStatus.choices, blank=True, default="")
+    unit_kind = models.CharField(max_length=16, choices=CrmUnitKind.choices, blank=True, default="")
+    project = models.CharField(max_length=160, blank=True, default="")
+    #: What the lead said after the talk: what they want, their budget, their objections.
+    feedback = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=24, choices=CrmStatus.choices, default=CrmStatus.FRESH)
+    #: When the status last changed: a "call again after 10 days" is due ten days after it.
+    status_at = models.DateTimeField(null=True, blank=True)
     #: The chat this person is, once the WhatsApp button opened one (``crm.start_whatsapp``).
     client = models.ForeignKey(Client, null=True, blank=True, on_delete=models.SET_NULL, related_name="crm_contacts")
     created_at = models.DateTimeField(auto_now_add=True)

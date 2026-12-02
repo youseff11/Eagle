@@ -111,7 +111,7 @@ export function CrmSheetsPage() {
     <>
       <div className="page-head">
         <h1>{t("شيتات CRM", "CRM sheets")}</h1>
-        <span className="page-head__sub">{t("عملاء فرع العقارات: الاسم والتليفون والحالة، والتواصل من آخر الصف.", "The real-estate branch's leads: name, phone and status, with the contact buttons at the end of the row.")}</span>
+        <span className="page-head__sub">{t("عملاء فرع العقارات: الاسم والتليفون وتجاري ولا سكني والمشروع والملاحظات والمرحلة، والتواصل من آخر الصف.", "The real-estate branch's leads: name, phone, commercial or residential, project, feedback and stage, with the contact buttons at the end of the row.")}</span>
       </div>
 
       {data?.can_manage && <NewSheet holders={data.holders} />}

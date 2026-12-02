@@ -6,8 +6,11 @@ Held here:
   operation) opens a CRM door, and a CRM person opens no B2B / B2C sheet and is in no client group;
 * the manager mark is its own (``crm_manager``), meaningful on a CRM person only, and the Sales manager's mark is not it;
 * the manager makes a sheet for one of the team and reads all of them; anybody else on the team reads their own only, and
-  another's sheet is a 404; the holder sets the status, the manager also writes the rows;
-* a sheet has the owner's five statuses and nothing else;
+  another's sheet is a 404; the holder writes what the call taught (the stage, commercial or residential, the project, the
+  feedback), the manager also writes the name and the phone and adds and deletes rows;
+* a sheet is the owner's leads sheet (02/12/2026): its columns and eight stages, a new row a fresh lead, and a lead who asked
+  to be called again after 10 days is due ten days after that stage was set;
+* the first five statuses are carried onto the eight stages by migration 0101;
 * the WhatsApp button opens the chat on the holder's own number when the person already talks to it, and otherwise says a
   template is needed, writing nothing; a translation client's code typed by hand is a 404 to a CRM person;
 * the owner gives a CRM person a WhatsApp number, and the conversations on it are that person's and the owner's.
@@ -124,9 +127,9 @@ class DoorTests(_Crm):
             with self.subTest(person=person.username):
                 self.assertEqual(self.get(person, "v1_crm_sheets").status_code, 403)
                 self.assertEqual(self.get(person, "v1_crm_sheet", self.sheet.pk).status_code, 403)
-                self.assertEqual(self.post(person, "v1_crm_row_save", {"status": "interested"}, self.row.pk).status_code, 403)
+                self.assertEqual(self.post(person, "v1_crm_row_save", {"status": "meeting"}, self.row.pk).status_code, 403)
         self.row.refresh_from_db()
-        self.assertEqual(self.row.status, "")
+        self.assertEqual(self.row.status, CrmStatus.FRESH)
 
     def test_the_crm_team_opens_no_b2b_sheet(self):
         sheet = LeadSheet.objects.create(title="Germany", assigned_to=self.sales, created_by=self.sales_boss)
@@ -147,10 +150,19 @@ class DoorTests(_Crm):
         self.assertEqual(self.get(self.agent, "v1_crm_sheet", theirs.pk).status_code, 404)
         self.assertGreater(AuditLog.objects.count(), before)
 
-    def test_the_sheet_carries_the_four_columns_and_the_owners_five_statuses(self):
+    def test_the_sheet_carries_the_leads_sheet_columns_and_eight_stages(self):
         data = _json(self.get(self.agent, "v1_crm_sheet", self.sheet.pk))
-        self.assertEqual(set(data["rows"][0]), {"id", "name", "phone", "status", "chat"})
-        self.assertEqual([one["ar"] for one in data["statuses"]], ["مهتم", "غير مهتم", "طلب عرض سعر", "تم التواصل", "مردش"])
+        self.assertEqual(
+            set(data["rows"][0]),
+            {"id", "name", "phone", "unit_kind", "project", "feedback", "status", "due_on", "due_now", "chat"},
+        )
+        self.assertEqual(
+            [one["ar"] for one in data["statuses"]],
+            ["عميل جديد", "عميل جديد مردّش", "متابعة", "ميتنج", "متابعة بعد الميتنج", "إلغاء (مبقاش مهتم)", "متابعة ومردّش", "متابعة بعد 10 أيام"],
+        )
+        self.assertEqual([one["ar"] for one in data["kinds"]], ["تجاري", "سكني"])
+        # A new row is a fresh lead.
+        self.assertEqual(data["rows"][0]["status"], CrmStatus.FRESH)
         self.assertTrue(data["can_contact"])
         self.assertFalse(_json(self.get(self.boss, "v1_crm_sheet", self.sheet.pk))["can_contact"])
 
@@ -177,11 +189,22 @@ class WriteTests(_Crm):
         self.assertEqual(self.sheet.assigned_to, self.other)
         self.assertEqual(self.get(self.agent, "v1_crm_sheet", self.sheet.pk).status_code, 404)
 
-    def test_the_holder_sets_the_status_and_nothing_else(self):
-        answer = self.post(self.agent, "v1_crm_row_save", {"status": CrmStatus.QUOTE_REQUESTED}, self.row.pk)
+    def test_the_holder_writes_what_the_call_taught_and_not_the_name(self):
+        answer = self.post(
+            self.agent, "v1_crm_row_save",
+            {"status": CrmStatus.MEETING, "unit_kind": "commercial", "project": "Palm  Hills", "feedback": " budget 2M, wants a clinic "},
+            self.row.pk,
+        )
         self.assertEqual(answer.status_code, 200, answer.content)
         self.row.refresh_from_db()
-        self.assertEqual(self.row.status, CrmStatus.QUOTE_REQUESTED)
+        self.assertEqual(
+            (self.row.status, self.row.unit_kind, self.row.project, self.row.feedback),
+            (CrmStatus.MEETING, "commercial", "Palm Hills", "budget 2M, wants a clinic"),
+        )
+        self.assertEqual(_json(self.post(self.agent, "v1_crm_row_save", {"unit_kind": "villa"}, self.row.pk))["error"], "bad_kind")
+        long = "x" * (crm.MAX_FEEDBACK + 1)
+        self.assertEqual(_json(self.post(self.agent, "v1_crm_row_save", {"feedback": long}, self.row.pk))["error"], "long_feedback")
+        self.assertEqual(self.post(self.agent, "v1_crm_row_save", {"project": 5}, self.row.pk).status_code, 400)
         self.assertEqual(_json(self.post(self.agent, "v1_crm_row_save", {"status": "won"}, self.row.pk))["error"], "bad_status")
         self.assertEqual(_json(self.post(self.agent, "v1_crm_row_save", {"name": "Someone"}, self.row.pk))["error"], "not_manager")
         self.assertEqual(_json(self.post(self.agent, "v1_crm_rows_add", {"rows": [{"name": "Z"}]}, self.sheet.pk))["error"], "not_manager")
@@ -189,12 +212,12 @@ class WriteTests(_Crm):
         self.row.refresh_from_db()
         self.assertEqual(self.row.name, "Ahmed")
         counts = _json(self.get(self.agent, "v1_crm_sheets"))["sheets"][0]["counts"]
-        self.assertEqual((counts["rows"], counts["quote_requested"], counts["interested"]), (1, 1, 0))
+        self.assertEqual((counts["rows"], counts["meeting"], counts["fresh"]), (1, 1, 0))
 
     def test_another_crm_person_cannot_touch_the_row(self):
-        self.assertEqual(self.post(self.other, "v1_crm_row_save", {"status": "interested"}, self.row.pk).status_code, 404)
+        self.assertEqual(self.post(self.other, "v1_crm_row_save", {"status": "meeting"}, self.row.pk).status_code, 404)
         self.row.refresh_from_db()
-        self.assertEqual(self.row.status, "")
+        self.assertEqual(self.row.status, CrmStatus.FRESH)
 
     def test_a_new_phone_drops_the_chat_the_old_one_opened(self):
         client = Client.objects.create(name="Ahmed", phone="+201001234567")
@@ -203,6 +226,65 @@ class WriteTests(_Crm):
         self.post(self.boss, "v1_crm_row_save", {"phone": "01009998887"}, self.row.pk)
         self.row.refresh_from_db()
         self.assertIsNone(self.row.client)
+
+    def test_the_manager_adds_rows_with_the_leads_sheet_columns_each_a_fresh_lead(self):
+        rows = [
+            {"name": "Mona", "phone": "01112223334", "unit_kind": "residential", "project": "Palm Hills", "feedback": "budget 2M"},
+            {"name": "Omar", "phone": "01223334445"},
+        ]
+        answer = self.post(self.boss, "v1_crm_rows_add", {"rows": rows}, self.sheet.pk)
+        self.assertEqual(answer.status_code, 200, answer.content)
+        mona = self.sheet.contacts.get(name="Mona")
+        self.assertEqual((mona.unit_kind, mona.project, mona.feedback, mona.status), ("residential", "Palm Hills", "budget 2M", CrmStatus.FRESH))
+        self.assertEqual(self.sheet.contacts.get(name="Omar").status, CrmStatus.FRESH)
+        bad = self.post(self.boss, "v1_crm_rows_add", {"rows": [{"name": "Z", "unit_kind": "villa"}]}, self.sheet.pk)
+        self.assertEqual(_json(bad)["error"], "bad_kind")
+        self.assertEqual(self.sheet.contacts.count(), 3)
+
+
+class CallAgainTests(_Crm):
+    """A lead who asked to be called again after 10 days is due ten days after that stage was set."""
+
+    def set_status(self, status):
+        answer = self.post(self.agent, "v1_crm_row_save", {"status": status}, self.row.pk)
+        self.assertEqual(answer.status_code, 200, answer.content)
+        return _json(answer)["row"]
+
+    def test_the_day_is_ten_days_after_the_stage_and_comes_due(self):
+        row = self.set_status(CrmStatus.FOLLOW_UP_10_DAYS)
+        day = timezone.localdate() + timedelta(days=crm.CALL_AGAIN_DAYS)
+        self.assertEqual((row["due_on"], row["due_now"]), (day.strftime("%d/%m/%Y"), False))
+        CrmContact.objects.filter(pk=self.row.pk).update(status_at=timezone.now() - timedelta(days=crm.CALL_AGAIN_DAYS))
+        row = _json(self.get(self.agent, "v1_crm_sheet", self.sheet.pk))["rows"][0]
+        self.assertTrue(row["due_now"])
+
+    def test_picking_the_same_stage_again_keeps_the_day_and_another_stage_has_none(self):
+        self.set_status(CrmStatus.FOLLOW_UP_10_DAYS)
+        old = timezone.now() - timedelta(days=4)
+        CrmContact.objects.filter(pk=self.row.pk).update(status_at=old)
+        self.set_status(CrmStatus.FOLLOW_UP_10_DAYS)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.status_at, old)
+        row = self.set_status(CrmStatus.MEETING)
+        self.assertEqual((row["due_on"], row["due_now"]), ("", False))
+
+
+class OldStatusTests(_Crm):
+    def test_migration_0101_carries_the_five_words_onto_the_eight_stages(self):
+        from importlib import import_module
+
+        from django.apps import apps
+
+        step = import_module("dashboard.migrations.0101_crm_leads_sheet_stages")
+        old = ["", "interested", "quote_requested", "contacted", "no_answer", "not_interested"]
+        made = [CrmContact.objects.create(sheet=self.sheet, name=f"n{index}") for index, _ in enumerate(old)]
+        for row, status in zip(made, old):
+            CrmContact.objects.filter(pk=row.pk).update(status=status)
+        step.forwards(apps, None)
+        self.assertEqual(
+            [CrmContact.objects.get(pk=row.pk).status for row in made],
+            ["fresh", "follow_up", "follow_up", "follow_up", "no_answer_fresh", "cancelled"],
+        )
 
 
 class WhatsappTests(_Crm):

@@ -9,9 +9,10 @@ import { CrmSheetPage } from "./CrmSheetPage";
 import { CrmSheetsPage } from "./CrmSheetsPage";
 
 /**
- * CRM (09/11/2026): the real-estate branch's sheets. Four columns and nothing more (the name, the phone, the status and the
- * contact buttons); the manager makes a sheet and writes its rows, the holder sets the status and contacts. Every rule is the
- * server's: what is held here is that the page draws what the answer allows and sends exactly what the server reads.
+ * CRM (09/11/2026): the real-estate branch's sheets. Since 02/12/2026 a sheet is the owner's leads sheet: the name, the
+ * phone, commercial or residential, the project, the feedback, one of eight stages and the contact buttons. The manager makes
+ * a sheet and writes its rows; the holder writes what the call taught and contacts. Every rule is the server's: what is held
+ * here is that the page draws what the answer allows and sends exactly what the server reads.
  */
 
 afterEach(() => {
@@ -23,17 +24,47 @@ const posted = (calls: { url: string; init?: RequestInit }[], url: string) =>
   calls.filter((call) => call.url === url && call.init?.method === "POST").map((call) => JSON.parse(String(call.init?.body)));
 
 const STATUSES: CrmSheetResponse["statuses"] = [
-  { value: "interested", ar: "مهتم", en: "Interested" },
-  { value: "not_interested", ar: "غير مهتم", en: "Not interested" },
-  { value: "quote_requested", ar: "طلب عرض سعر", en: "Asked for a price" },
-  { value: "contacted", ar: "تم التواصل", en: "Contacted" },
-  { value: "no_answer", ar: "مردش", en: "No answer" },
+  { value: "fresh", ar: "عميل جديد", en: "Fresh lead" },
+  { value: "no_answer_fresh", ar: "عميل جديد مردّش", en: "No answer - fresh lead" },
+  { value: "follow_up", ar: "متابعة", en: "Follow up" },
+  { value: "meeting", ar: "ميتنج", en: "Meeting" },
+  { value: "follow_up_meeting", ar: "متابعة بعد الميتنج", en: "Follow up after meeting" },
+  { value: "cancelled", ar: "إلغاء (مبقاش مهتم)", en: "Cancellation" },
+  { value: "follow_up_no_answer", ar: "متابعة ومردّش", en: "Follow up - no answer" },
+  { value: "follow_up_10_days", ar: "متابعة بعد 10 أيام", en: "Follow up after 10 days" },
 ];
 
-const COUNTS = { rows: 1, interested: 0, not_interested: 0, quote_requested: 0, contacted: 0, no_answer: 0 };
+const KINDS: CrmSheetResponse["kinds"] = [
+  { value: "commercial", ar: "تجاري", en: "Commercial" },
+  { value: "residential", ar: "سكني", en: "Residential" },
+];
+
+const COUNTS = {
+  rows: 1,
+  fresh: 1,
+  no_answer_fresh: 0,
+  follow_up: 0,
+  meeting: 0,
+  follow_up_meeting: 0,
+  cancelled: 0,
+  follow_up_no_answer: 0,
+  follow_up_10_days: 0,
+};
 
 function row(over: Partial<CrmRow> = {}): CrmRow {
-  return { id: 11, name: "Ahmed", phone: "01001234567", status: "", chat: "", ...over };
+  return {
+    id: 11,
+    name: "Ahmed",
+    phone: "01001234567",
+    unit_kind: "",
+    project: "",
+    feedback: "",
+    status: "fresh",
+    due_on: "",
+    due_now: false,
+    chat: "",
+    ...over,
+  };
 }
 
 function sheet(over: Partial<CrmSheetResponse> = {}): CrmSheetResponse {
@@ -42,6 +73,7 @@ function sheet(over: Partial<CrmSheetResponse> = {}): CrmSheetResponse {
     sheet: { id: 3, title: "New Cairo", assigned_to: { id: 7, name: "Agent" }, created_by: null, created_at: "", counts: COUNTS },
     rows: [row()],
     statuses: STATUSES,
+    kinds: KINDS,
     can_manage: false,
     can_contact: true,
     holders: [],
@@ -70,28 +102,72 @@ function open(route: string) {
 }
 
 describe("a CRM sheet", () => {
-  it("has the four columns and the owner's five statuses, and the holder only sets the status", async () => {
+  it("has the leads sheet's columns and eight stages, and the holder writes what the call taught but not the name", async () => {
     serve({ "/api/v1/crm/sheets/3/": () => jsonResponse(sheet()) });
     open("/crm/3");
     expect(await screen.findByText("Ahmed")).toBeInTheDocument();
     const heads = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
-    expect(heads).toEqual(["الاسم", "رقم التليفون", "الحالة", "التواصل"]);
+    expect(heads).toEqual(["الاسم", "رقم التليفون", "تجاري / سكني", "اسم المشروع", "ملاحظات العميل", "الحالة", "التواصل"]);
     const status = screen.getByLabelText("الحالة");
-    expect(within(status).getAllByRole("option").map((option) => option.textContent)).toEqual(["— لسه —", "مهتم", "غير مهتم", "طلب عرض سعر", "تم التواصل", "مردش"]);
+    expect(within(status).getAllByRole("option").map((option) => option.textContent)).toEqual(STATUSES.map((one) => one.ar));
+    expect(status).toHaveValue("fresh");
+    expect(within(screen.getByLabelText("تجاري / سكني")).getAllByRole("option").map((option) => option.textContent)).toEqual(["—", "تجاري", "سكني"]);
+    expect(screen.getByLabelText("اسم المشروع")).toBeInTheDocument();
+    expect(screen.getByLabelText("ملاحظات العميل")).toBeInTheDocument();
     // The holder writes no row: no boxes for the name or the phone, no «ضيف صفوف», no delete.
     expect(screen.queryByLabelText("الاسم")).toBeNull();
     expect(screen.queryByText("ضيف صفوف")).toBeNull();
     expect(screen.queryByRole("button", { name: /امسح الصف/ })).toBeNull();
   });
 
-  it("saves the status as soon as it is picked", async () => {
+  it("saves the stage as soon as it is picked", async () => {
     const mocked = serve({
-      "/api/v1/crm/rows/11/save/": () => jsonResponse({ ok: true, row: row({ status: "no_answer" }) }),
+      "/api/v1/crm/rows/11/save/": () => jsonResponse({ ok: true, row: row({ status: "meeting" }) }),
       "/api/v1/crm/sheets/3/": () => jsonResponse(sheet()),
     });
     open("/crm/3");
-    await userEvent.selectOptions(await screen.findByLabelText("الحالة"), "no_answer");
-    await waitFor(() => expect(posted(mocked.calls, "/api/v1/crm/rows/11/save/")).toEqual([{ status: "no_answer" }]));
+    await userEvent.selectOptions(await screen.findByLabelText("الحالة"), "meeting");
+    await waitFor(() => expect(posted(mocked.calls, "/api/v1/crm/rows/11/save/")).toEqual([{ status: "meeting" }]));
+  });
+
+  it("saves the kind at once, and the project and the feedback when their box is left", async () => {
+    const mocked = serve({
+      "/api/v1/crm/rows/11/save/": () => jsonResponse({ ok: true, row: row() }),
+      "/api/v1/crm/sheets/3/": () => jsonResponse(sheet()),
+    });
+    open("/crm/3");
+    await userEvent.selectOptions(await screen.findByLabelText("تجاري / سكني"), "commercial");
+    await userEvent.type(screen.getByLabelText("اسم المشروع"), "Palm Hills");
+    await userEvent.type(screen.getByLabelText("ملاحظات العميل"), "budget 2M");
+    await userEvent.tab();
+    await waitFor(() =>
+      expect(posted(mocked.calls, "/api/v1/crm/rows/11/save/")).toEqual([{ unit_kind: "commercial" }, { project: "Palm Hills" }, { feedback: "budget 2M" }]),
+    );
+  });
+
+  it("shows the call-again day, and filters the leads whose day has come", async () => {
+    serve({
+      "/api/v1/crm/sheets/3/": () =>
+        jsonResponse(
+          sheet({
+            rows: [
+              row({ id: 11, name: "Ahmed", status: "follow_up_10_days", due_on: "01/12/2026", due_now: true }),
+              row({ id: 12, name: "Mona", status: "follow_up_10_days", due_on: "20/12/2026", due_now: false }),
+              row({ id: 13, name: "Omar", status: "meeting" }),
+            ],
+          }),
+        ),
+    });
+    open("/crm/3");
+    expect(await screen.findByText("كلّمه دلوقتي (من 01/12/2026)")).toBeInTheDocument();
+    expect(screen.getByText("كلّمه يوم 20/12/2026")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("اعرض"), "due");
+    expect(screen.getByText("Ahmed")).toBeInTheDocument();
+    expect(screen.queryByText("Mona")).toBeNull();
+    expect(screen.queryByText("Omar")).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("اعرض"), "meeting");
+    expect(screen.getByText("Omar")).toBeInTheDocument();
+    expect(screen.queryByText("Ahmed")).toBeNull();
   });
 
   it("calls from the phone and opens the WhatsApp chat on the holder's number", async () => {
@@ -132,7 +208,12 @@ describe("a CRM sheet", () => {
     await userEvent.click(screen.getByRole("button", { name: "ضيف 2" }));
     await waitFor(() =>
       expect(posted(mocked.calls, "/api/v1/crm/sheets/3/rows/")).toEqual([
-        { rows: [{ name: "Mona", phone: "01112223334" }, { name: "Omar", phone: "01223334445" }] },
+        {
+          rows: [
+            { name: "Mona", phone: "01112223334", unit_kind: "", project: "", feedback: "" },
+            { name: "Omar", phone: "01223334445", unit_kind: "", project: "", feedback: "" },
+          ],
+        },
       ]),
     );
   });
@@ -144,7 +225,7 @@ describe("the CRM sheets", () => {
     can_manage: false,
     holders: [],
     statuses: STATUSES,
-    sheets: [{ id: 3, title: "New Cairo", assigned_to: { id: 7, name: "Agent" }, created_by: null, created_at: "09/11/2026", counts: { ...COUNTS, interested: 1 } }],
+    sheets: [{ id: 3, title: "New Cairo", assigned_to: { id: 7, name: "Agent" }, created_by: null, created_at: "09/11/2026", counts: { ...COUNTS, meeting: 1 } }],
     ...over,
   });
 
@@ -180,10 +261,18 @@ describe("the CRM sheets", () => {
 
 describe("pasted lines", () => {
   it("reads a name and a number from a tab, a comma or spaces, in either order", () => {
+    const bare = { unit_kind: "", project: "", feedback: "" };
     expect(parseCrmLines("Mona\t01112223334\n01223334445, Omar\nأحمد علي 0100 123 4567\n\n")).toEqual([
-      { name: "Mona", phone: "01112223334" },
-      { name: "Omar", phone: "01223334445" },
-      { name: "أحمد علي", phone: "0100 123 4567" },
+      { name: "Mona", phone: "01112223334", ...bare },
+      { name: "Omar", phone: "01223334445", ...bare },
+      { name: "أحمد علي", phone: "0100 123 4567", ...bare },
+    ]);
+  });
+
+  it("reads the kind, the project and the feedback by what the cells hold", () => {
+    expect(parseCrmLines("Mona\tسكني\t01112223334\tPalm Hills\tbudget 2M\tcash\nCommercial, Omar, 01223334445, Zayed Mall")).toEqual([
+      { name: "Mona", phone: "01112223334", unit_kind: "residential", project: "Palm Hills", feedback: "budget 2M - cash" },
+      { name: "Omar", phone: "01223334445", unit_kind: "commercial", project: "Zayed Mall", feedback: "" },
     ]);
   });
 });

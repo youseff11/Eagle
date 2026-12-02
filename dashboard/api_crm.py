@@ -7,10 +7,11 @@ team (the whole translation side) is a written-down 403 at every door.
 
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 from . import clock, crm, identity, services
 from .api_v1 import BadBody, _error, _object, endpoint
-from .models import CrmContact, CrmSheet, CrmStatus
+from .models import CrmContact, CrmSheet, CrmStatus, CrmUnitKind
 from .permissions import api_gate
 
 
@@ -48,18 +49,43 @@ def _sheet_json(sheet, numbers):
 
 
 def _row_json(row):
-    return {"id": row.id, "name": row.name, "phone": row.phone, "status": row.status, "chat": row.client.code if row.client_id else ""}
+    due = crm.due_on(row)
+    return {
+        "id": row.id,
+        "name": row.name,
+        "phone": row.phone,
+        "unit_kind": row.unit_kind,
+        "project": row.project,
+        "feedback": row.feedback,
+        "status": row.status,
+        # A lead who asked to be called again after 10 days: the day (dd/mm/yyyy) and whether it has come.
+        "due_on": due.strftime("%d/%m/%Y") if due else "",
+        "due_now": bool(due and due <= timezone.localdate()),
+        "chat": row.client.code if row.client_id else "",
+    }
+
+
+#: The owner's words for each stage, in the order of the leads sheet (02/12/2026).
+STATUS_WORDS = {
+    CrmStatus.FRESH: ("عميل جديد", "Fresh lead"),
+    CrmStatus.NO_ANSWER_FRESH: ("عميل جديد مردّش", "No answer - fresh lead"),
+    CrmStatus.FOLLOW_UP: ("متابعة", "Follow up"),
+    CrmStatus.MEETING: ("ميتنج", "Meeting"),
+    CrmStatus.FOLLOW_UP_MEETING: ("متابعة بعد الميتنج", "Follow up after meeting"),
+    CrmStatus.CANCELLED: ("إلغاء (مبقاش مهتم)", "Cancellation"),
+    CrmStatus.FOLLOW_UP_NO_ANSWER: ("متابعة ومردّش", "Follow up - no answer"),
+    CrmStatus.FOLLOW_UP_10_DAYS: ("متابعة بعد 10 أيام", "Follow up after 10 days"),
+}
+
+KIND_WORDS = {CrmUnitKind.COMMERCIAL: ("تجاري", "Commercial"), CrmUnitKind.RESIDENTIAL: ("سكني", "Residential")}
 
 
 def _statuses():
-    words = {
-        CrmStatus.INTERESTED: ("مهتم", "Interested"),
-        CrmStatus.NOT_INTERESTED: ("غير مهتم", "Not interested"),
-        CrmStatus.QUOTE_REQUESTED: ("طلب عرض سعر", "Asked for a price"),
-        CrmStatus.CONTACTED: ("تم التواصل", "Contacted"),
-        CrmStatus.NO_ANSWER: ("مردش", "No answer"),
-    }
-    return [{"value": value, "ar": words[value][0], "en": words[value][1]} for value in CrmStatus.values]
+    return [{"value": value, "ar": STATUS_WORDS[value][0], "en": STATUS_WORDS[value][1]} for value in CrmStatus.values]
+
+
+def _kinds():
+    return [{"value": value, "ar": KIND_WORDS[value][0], "en": KIND_WORDS[value][1]} for value in CrmUnitKind.values]
 
 
 @endpoint("GET")
@@ -128,6 +154,7 @@ def sheet(request, sheet_id):
         "sheet": _sheet_json(one, crm.counts([one.pk])[one.pk]),
         "rows": [_row_json(row) for row in rows],
         "statuses": _statuses(),
+        "kinds": _kinds(),
         "can_manage": user.runs_crm,
         "can_contact": crm.may_contact(user, one),
         "holders": [_person(person) for person in crm.holders()] if user.runs_crm else [],
@@ -171,7 +198,8 @@ def sheet_delete(request, sheet_id):
 @endpoint("POST")
 @api_gate(crm.has_door)
 def rows_add(request, sheet_id):
-    """``{"rows": [{"name", "phone", "status"?}...]}`` - the manager adds one row or a pasted list."""
+    """``{"rows": [{"name", "phone", "unit_kind"?, "project"?, "feedback"?, "status"?}...]}`` - the manager adds one row or a
+    pasted list."""
     one = _sheet_or_404(request, sheet_id)
     try:
         body = _object(request)
@@ -186,11 +214,12 @@ def rows_add(request, sheet_id):
 @endpoint("POST")
 @api_gate(crm.has_door)
 def row_save(request, row_id):
-    """``{"status"?, "name"?, "phone"?}`` - the holder sets the status; the manager also corrects the name and the phone."""
+    """``{"status"?, "unit_kind"?, "project"?, "feedback"?, "name"?, "phone"?}`` - the holder writes what the call taught;
+    the manager also corrects the name and the phone."""
     row = _row_or_404(request, row_id)
     try:
         body = _object(request)
-        values = {key: body[key] for key in ("status", "name", "phone") if key in body}
+        values = {key: body[key] for key in (*crm.HOLDER_FIELDS, "name", "phone") if key in body}
         if any(not isinstance(value, str) for value in values.values()):
             raise BadBody
         crm.update_row(request.user, row, values)

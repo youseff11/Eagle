@@ -10,10 +10,13 @@ import {
   useDeleteCrmRow,
   useSaveCrmRow,
   useSaveCrmSheet,
+  type CrmKindChoice,
   type CrmPerson,
   type CrmRow,
+  type CrmRowValues,
   type CrmStatus,
   type CrmStatusChoice,
+  type CrmUnitKind,
 } from "../api/crm";
 import { useMe } from "../api/queries";
 import { Icon } from "../components/Icon";
@@ -49,7 +52,12 @@ function AddRows({ sheetId, onDone }: { sheetId: number; onDone: () => void }) {
         <h3>{t("ضيف صفوف", "Add rows")}</h3>
       </div>
       <div className="field">
-        <label htmlFor="crmLines">{t("كل واحد في سطر: الاسم وبعده الرقم (أو الصقهم من Excel)", "One person a line: the name then the number (or paste them from Excel)")}</label>
+        <label htmlFor="crmLines">
+          {t(
+            "كل واحد في سطر: الاسم والرقم، وتقدر تزود تجاري أو سكني واسم المشروع والملاحظات مفصولين بفاصلة (أو الصقهم من Excel)",
+            "One person a line: the name and the number, and you may add commercial or residential, the project and the feedback, split by commas (or paste them from Excel)",
+          )}
+        </label>
         <textarea className="input" id="crmLines" rows={5} value={text} onChange={(event) => setText(event.target.value)} />
       </div>
       {problem && (
@@ -66,9 +74,39 @@ function AddRows({ sheetId, onDone }: { sheetId: number; onDone: () => void }) {
   );
 }
 
-/** A cell the manager corrects: saved when the box is left with something new in it. */
-function EditCell({ value, label, ltr, onSave }: { value: string; label: string; ltr?: boolean; onSave: (next: string) => void }) {
+/** A cell written in place: saved when the box is left with something new in it. */
+function EditCell({
+  value,
+  label,
+  ltr,
+  long,
+  onSave,
+}: {
+  value: string;
+  label: string;
+  ltr?: boolean;
+  /** The feedback: a few lines, up to 2000 characters. */
+  long?: boolean;
+  onSave: (next: string) => void;
+}) {
   const [draft, setDraft] = useState(value);
+  const leave = () => {
+    if (draft.trim() !== value) onSave(draft.trim());
+  };
+  if (long) {
+    return (
+      <textarea
+        className="input"
+        aria-label={label}
+        rows={2}
+        value={draft}
+        maxLength={2000}
+        style={{ minWidth: 200 }}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={leave}
+      />
+    );
+  }
   return (
     <input
       className={`input${ltr ? " mono" : ""}`}
@@ -77,9 +115,7 @@ function EditCell({ value, label, ltr, onSave }: { value: string; label: string;
       value={draft}
       maxLength={ltr ? 40 : 160}
       onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => {
-        if (draft.trim() !== value) onSave(draft.trim());
-      }}
+      onBlur={leave}
     />
   );
 }
@@ -87,12 +123,14 @@ function EditCell({ value, label, ltr, onSave }: { value: string; label: string;
 function Row({
   row,
   statuses,
+  kinds,
   canManage,
   canContact,
   onProblem,
 }: {
   row: CrmRow;
   statuses: CrmStatusChoice[];
+  kinds: CrmKindChoice[];
   canManage: boolean;
   canContact: boolean;
   onProblem: (words: string) => void;
@@ -103,7 +141,7 @@ function Row({
   const remove = useDeleteCrmRow();
   const whatsapp = useCrmWhatsapp();
   const failed = (fallback: string) => (failure: unknown) => onProblem(refusalText(failure, lang, fallback));
-  const write = (values: { status?: CrmStatus; name?: string; phone?: string }) =>
+  const write = (values: CrmRowValues) =>
     save.mutate({ id: row.id, ...values }, { onError: failed(t("مقدرتش أحفظ. جرّب تاني.", "Could not save. Try again.")) });
   const number = dialable(row.phone);
 
@@ -116,18 +154,44 @@ function Row({
       <td>
         <select
           className="input"
+          aria-label={t("تجاري / سكني", "Commercial / Residential")}
+          value={row.unit_kind}
+          disabled={save.isPending}
+          onChange={(event) => write({ unit_kind: event.target.value as CrmUnitKind })}
+        >
+          <option value="">—</option>
+          {kinds.map((kind) => (
+            <option key={kind.value} value={kind.value}>
+              {lang === "en" ? kind.en : kind.ar}
+            </option>
+          ))}
+        </select>
+      </td>
+      <td>
+        <EditCell value={row.project} label={t("اسم المشروع", "Project name")} onSave={(project) => write({ project })} />
+      </td>
+      <td>
+        <EditCell value={row.feedback} label={t("ملاحظات العميل", "Feedback")} long onSave={(feedback) => write({ feedback })} />
+      </td>
+      <td>
+        <select
+          className="input"
           aria-label={t("الحالة", "Status")}
           value={row.status}
           disabled={save.isPending}
           onChange={(event) => write({ status: event.target.value as CrmStatus })}
         >
-          <option value="">{t("— لسه —", "— not yet —")}</option>
           {statuses.map((status) => (
             <option key={status.value} value={status.value}>
               {lang === "en" ? status.en : status.ar}
             </option>
           ))}
         </select>
+        {row.due_on && (
+          <div className={`badge ${row.due_now ? "badge--dead" : "badge--wait"}`} style={{ marginTop: 4 }} data-crm-due={row.due_now ? "now" : "later"}>
+            {row.due_now ? t(`كلّمه دلوقتي (من ${row.due_on})`, `Call now (due ${row.due_on})`) : t(`كلّمه يوم ${row.due_on}`, `Call on ${row.due_on}`)}
+          </div>
+        )}
       </td>
       <td>
         <div className="row row--tight" style={{ flexWrap: "nowrap" }}>
@@ -204,18 +268,22 @@ function Holder({ sheetId, holder, holders }: { sheetId: number; holder: CrmPers
   );
 }
 
-/** One CRM sheet: the name, the phone, the status and the contact buttons. Nothing more, as the owner asked. */
+/** One CRM sheet, the owner's leads sheet: the name, the phone, commercial or residential, the project, the feedback, the stage
+ * and the contact buttons. The stage filter shows one stage, or the leads whose call-again day has come. */
 export function CrmSheetPage() {
-  const { t } = usePreferences();
+  const { t, lang } = usePreferences();
   const me = useMe();
   const params = useParams();
   const id = Number(params.id) || 0;
   const allowed = me.data !== undefined && (me.data.user.role === "crm" || me.data.user.is_admin);
   const sheet = useCrmSheet(allowed ? id : 0);
   const [problem, setProblem] = useState("");
+  const [stage, setStage] = useState<"" | "due" | CrmStatus>("");
 
   if (me.data && !allowed) return <Navigate to="/" replace />;
   const data = sheet.data;
+  const shown = (data?.rows ?? []).filter((row) => (stage === "due" ? row.due_now : !stage || row.status === stage));
+  const dueCount = (data?.rows ?? []).filter((row) => row.due_now).length;
 
   return (
     <>
@@ -241,6 +309,23 @@ export function CrmSheetPage() {
         </div>
       )}
 
+      {data && data.rows.length > 0 && (
+        <div className="field" style={{ maxWidth: 320 }}>
+          <label htmlFor="crmStage">{t("اعرض", "Show")}</label>
+          <select className="input" id="crmStage" value={stage} onChange={(event) => setStage(event.target.value as typeof stage)}>
+            <option value="">{t(`كل العملاء (${data.rows.length})`, `Every lead (${data.rows.length})`)}</option>
+            <option value="due">
+              {t("جه ميعاد مكالمتهم", "Due for a call")} ({dueCount})
+            </option>
+            {data.statuses.map((status) => (
+              <option key={status.value} value={status.value}>
+                {(lang === "en" ? status.en : status.ar) + ` (${data.sheet.counts[status.value] ?? 0})`}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       <div className="card">
         {data ? (
           <div className="table-wrap">
@@ -249,17 +334,27 @@ export function CrmSheetPage() {
                 <tr>
                   <th>{t("الاسم", "Name")}</th>
                   <th>{t("رقم التليفون", "Phone")}</th>
+                  <th>{t("تجاري / سكني", "Commercial / Residential")}</th>
+                  <th>{t("اسم المشروع", "Project name")}</th>
+                  <th>{t("ملاحظات العميل", "Feedback")}</th>
                   <th>{t("الحالة", "Status")}</th>
                   <th>{t("التواصل", "Contact")}</th>
                 </tr>
               </thead>
               <tbody>
-                {data.rows.map((row) => (
-                  <Row key={row.id} row={row} statuses={data.statuses} canManage={data.can_manage} canContact={data.can_contact} onProblem={setProblem} />
+                {shown.map((row) => (
+                  <Row key={row.id} row={row} statuses={data.statuses} kinds={data.kinds} canManage={data.can_manage} canContact={data.can_contact} onProblem={setProblem} />
                 ))}
+                {data.rows.length > 0 && shown.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="empty">
+                      <span>{t("مفيش حد في المرحلة دي.", "Nobody at this stage.")}</span>
+                    </td>
+                  </tr>
+                )}
                 {data.rows.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="empty">
+                    <td colSpan={7} className="empty">
                       <Icon name="users" size="xl" />
                       <span>{data.can_manage ? t("الشيت فاضي. ضيف صفوف من فوق.", "The sheet is empty. Add rows above.") : t("الشيت فاضي لسه.", "The sheet is empty for now.")}</span>
                     </td>
